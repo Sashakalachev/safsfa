@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ИИ-город</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:linear-gradient(#57a9d8,#b9def0 60%,#6d7480 60%,#4b515c);min-height:100vh;font:15px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px;color:#fff}
+#keys{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+#keys button{width:46px;height:46px;font-size:18px;touch-action:none;user-select:none}
+button{background:#14161a;color:#fff;border:0;border-radius:4px;padding:9px 14px;cursor:pointer}
+button.on{background:#2f9bf0}
+#screen{position:relative;width:min(960px,100%,110vh);aspect-ratio:16/9;background:#000;border:12px solid #0b0c0e}
+video{width:100%;height:100%;object-fit:contain}
+#status{position:absolute;left:8px;bottom:8px;right:8px;text-shadow:0 1px 3px #000}
+#panel{background:#14161ae8;padding:12px;border-radius:8px;width:min(960px,100%);display:grid;gap:8px}
+input,textarea{width:100%;padding:8px;background:#262a31;color:#fff;border:0;border-radius:4px;font:inherit}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+</style></head><body>
+<div id="keys"></div>
+<div id="screen"><video autoplay playsinline muted></video><div id="status">Вставь ключ Reactor и нажми «Играть»</div></div>
+<div id="panel">
+<input id="key" type="password" placeholder="API-ключ Reactor (rk_...), получить на reactor.inc">
+<label>Фото улицы, с которого начнётся город (лучше своё, от первого лица)<input id="photo" type="file" accept="image/*"></label>
+<textarea id="prompt" rows="2">A realistic first-person walk through a city street with apartment blocks, parked cars, trees and sidewalks, overcast day, handheld camera footage.</textarea>
+<div class="row">
+<button id="play">Играть</button><button id="stop">Отключиться</button>
+<button data-w="rainy evening, wet asphalt, glowing windows">Дождь</button>
+<button data-w="snowy winter, snow on cars and roofs">Зима</button>
+<button data-w="night, street lamps, dark sky">Ночь</button>
+<button data-w="sunny summer day, blue sky">Лето</button>
+</div></div>
+<script type="module">
+const $=s=>document.querySelector(s), video=$('video'), say=t=>$('#status').textContent=t;
+let r=null, live=false, timer;
+const axes={
+ w:['longitudinal','set_move_longitudinal','move_longitudinal','forward'],
+ s:['longitudinal','set_move_longitudinal','move_longitudinal','back'],
+ a:['lateral','set_move_lateral','move_lateral','strafe_left'],
+ d:['lateral','set_move_lateral','move_lateral','strafe_right'],
+ arrowleft:['yaw','set_look_horizontal','look_horizontal','left'],
+ arrowup:['pitch','set_look_vertical','look_vertical','up'],
+ arrowdown:['pitch','set_look_vertical','look_vertical','down'],
+ arrowright:['yaw','set_look_horizontal','look_horizontal','right']};
+const codes={KeyW:'w',KeyA:'a',KeyS:'s',KeyD:'d',ArrowLeft:'arrowleft',ArrowUp:'arrowup',ArrowDown:'arrowdown',ArrowRight:'arrowright'};
+const held=new Set(), btn={};
+const send=(c,d={})=>r.sendCommand(c,d).catch(e=>say('Ошибка: '+e.message));
+function press(k,on){
+  if(on===held.has(k))return;
+  on?held.add(k):held.delete(k); btn[k].classList.toggle('on',on);
+  if(!live)return;
+  const [axis,cmd,param]=axes[k];
+  const last=[...held].filter(h=>axes[h][0]===axis).pop();
+  send(cmd,{[param]:last?axes[last][3]:'idle'});
+}
+for(const [k,l] of [['w','W'],['a','A'],['s','S'],['d','D'],['arrowleft','←'],['arrowup','↑'],['arrowdown','↓'],['arrowright','→']]){
+  const b=btn[k]=document.createElement('button'); b.textContent=l; $('#keys').append(b);
+  b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);press(k,true)};
+  b.onpointerup=b.onpointercancel=()=>press(k,false);
+}
+addEventListener('keydown',e=>{const k=codes[e.code]; if(k&&!/INPUT|TEXTAREA/.test(e.target.tagName)){e.preventDefault();press(k,true)}});
+addEventListener('keyup',e=>codes[e.code]&&press(codes[e.code],false));
+addEventListener('blur',()=>[...held].forEach(k=>press(k,false)));
+
+// запасная картинка, если фото не выбрано
+function drawStreet(){
+  const c=document.createElement('canvas'); c.width=1664; c.height=960; const g=c.getContext('2d');
+  const box=(col,pts)=>{g.fillStyle=col;g.beginPath();pts.forEach(p=>g.lineTo(...p));g.fill()};
+  box('#b8c4cc',[[0,0],[1664,0],[1664,960],[0,960]]);
+  box('#666b70',[[0,960],[760,500],[900,500],[1664,960]]);
+  box('#8d8478',[[0,80],[700,390],[700,520],[0,800]]);
+  box('#a39a8c',[[1664,80],[960,390],[960,520],[1664,800]]);
+  g.fillStyle='#2e3942';
+  for(let i=0;i<5;i++)for(let j=0;j<4;j++){const x=i*120,y=220+j*110+i*(15-j*12);g.fillRect(x+20,y,60,60);g.fillRect(1584-x,y,60,60)}
+  return new Promise(ok=>c.toBlob(b=>ok(new File([b],'street.png',{type:'image/png'}))));
+}
+
+async function stop(msg='Отключено'){
+  live=false; clearTimeout(timer);
+  const old=r; r=null; video.srcObject=null; say(msg);
+  if(old)await old.disconnect().catch(()=>{});
+}
+$('#stop').onclick=()=>stop();
+
+$('#play').onclick=async()=>{
+  const key=$('#key').value.trim();
+  if(!key)return say('Сначала вставь API-ключ');
+  await stop('Подключаюсь...'); $('#play').disabled=true;
+  try{
+    const {Reactor}=await import('https://cdn.jsdelivr.net/npm/@reactor-team/js-sdk@3.5.0/+esm');
+    const res=await fetch('https://api.reactor.inc/tokens',{method:'POST',
+      headers:{'Reactor-API-Key':key,'Content-Type':'application/json'},
+      body:JSON.stringify({expires_after:900,authorization_details:[{type:'session',resources:{models:{match:['reactor/lingbot-world-2']}},constraints:{max_sessions:1}}]})});
+    if(!res.ok)throw new Error('ключ не принят, код '+res.status);
+    const {jwt}=await res.json();
+    r=new Reactor({modelName:'reactor/lingbot-world-2'});
+    r.on('trackReceived',(name,track,stream)=>{if(name==='main_video'){video.srcObject=stream;video.play()}});
+    let accepted; const imageOk=new Promise((ok,no)=>{accepted=ok;setTimeout(()=>no(new Error('картинка не принята')),60000)});
+    imageOk.catch(()=>{});
+    r.on('message',m=>{
+      if(m.type==='image_accepted')accepted();
+      if(m.type==='command_error')say('Ошибка модели: '+m.data.reason);
+    });
+    const ready=new Promise((ok,no)=>{r.on('statusChanged',s=>s==='ready'&&ok());setTimeout(()=>no(new Error('нет свободного сервера, попробуй позже')),120000)});
+    ready.catch(()=>{});
+    await r.connect(jwt); say('Жду свободную видеокарту...'); await ready;
+    const image=await r.uploadFile($('#photo').files[0]||await drawStreet());
+    await r.sendCommand('set_image',{image}); await imageOk;
+    await r.sendCommand('set_prompt',{prompt:$('#prompt').value});
+    await r.sendCommand('start',{});
+    live=true; say('Ходи: WASD, смотри: стрелки');
+    document.activeElement.blur();
+    timer=setTimeout(()=>stop('Отключил через 5 минут, чтобы не тратить деньги'),300000);
+  }catch(e){await stop('Не вышло: '+e.message)}
+  $('#play').disabled=false;
+};
+document.querySelectorAll('[data-w]').forEach(b=>b.onclick=()=>{
+  if(!live)return say('Сначала нажми «Играть»');
+  send('set_prompt',{prompt:$('#prompt').value+' Weather and time: '+b.dataset.w+'.'}); b.blur();
+});
+</script></body></html>
